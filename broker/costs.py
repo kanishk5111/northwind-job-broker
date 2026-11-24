@@ -60,11 +60,13 @@ def cost_report(entries: Iterable[LedgerEntry], start: float, end: float) -> dic
 
 def report_for(broker, start: Optional[float] = None, end: Optional[float] = None) -> dict:
     now = broker.clock.now()
-    start = 0.0 if start is None else start
+    entries = list(broker.ledger) + broker.provisional_entries()
+    if start is None:
+        start = min((e.start for e in entries), default=now)
     end = now if end is None else min(end, now)
     # A window that reaches "now" must include charges booked at exactly now
     # (e.g. a node terminated this instant), so its edge is open-ended.
     clip_end = float("inf") if end >= now else end
-    report = cost_report(list(broker.ledger) + broker.provisional_entries(), start, clip_end)
+    report = cost_report(entries, start, clip_end)
     report["window"] = {"start": start, "end": end}
     return report
