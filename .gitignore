@@ -1,0 +1,8 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.db
+*.db-journal
+# The exercise brief is the employer's document; it is not redistributed here.
+*.docx
