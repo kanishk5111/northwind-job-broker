@@ -78,6 +78,7 @@ class Broker:
             if self.jobs[jid].node_id:
                 self._by_node.setdefault(self.jobs[jid].node_id, set()).add(jid)
         self.nodes: dict[str, Node] = {n.id: n for n in store.load_nodes()}
+        self._live: set[str] = {n.id for n in self.nodes.values() if n.state in ALIVE}
         self.ledger: list[LedgerEntry] = store.load_ledger()
         self.idem: dict[str, tuple[str, str]] = store.load_idempotency()
         kv = store.load_kv()
@@ -200,7 +201,7 @@ class Broker:
         return reserved + self._ordered_queue()
 
     def active_nodes(self) -> list[Node]:
-        return sorted((n for n in self.nodes.values() if n.state in ALIVE), key=lambda n: n.id)
+        return self._alive()
 
     def node_view(self, n: Node) -> dict:
         running = [j.id for j in self._jobs_on(n.id, RUNNING)]
@@ -227,7 +228,7 @@ class Broker:
                 for t in (self._sim_end(j), self._runtime_limit(j)):
                     if t is not None:
                         times.append(t)
-        for n in self.nodes.values():
+        for n in self._alive():
             d = self._reap_deadline(n)
             if d is not None:
                 times.append(d)
@@ -358,8 +359,16 @@ class Broker:
             return False
         return True
 
-    def _find_node(self, j: Job) -> Optional[Node]:
-        cands = [n for n in self.nodes.values() if self._compatible(j, n)]
+    def _wasteful_reuse(self, j: Job, n: Node) -> bool:
+        """Would `j` sit alone on an empty, much larger node for a long time?"""
+        if self._jobs_on(n.id):
+            return False  # filling a hole next to the same team's jobs is free
+        idle_gpu_hours = (n.gpus - j.gpus) * j.estimated_minutes / 60
+        return idle_gpu_hours > self.cfg.max_reuse_waste_gpu_hours
+
+    def _find_node(self, j: Job, allow_oversized: bool = False) -> Optional[Node]:
+        cands = [n for n in self._alive() if self._compatible(j, n)
+                 and (allow_oversized or not self._wasteful_reuse(j, n))]
         if not cands:
             return None
         pref_spot = self._eligible_interruptible(j)
@@ -395,10 +404,13 @@ class Broker:
         for j in unplaced:
             k = (j.team, self._eligible_interruptible(j))
             n = self._find_node(j)  # a node launched earlier in this loop may fit
-            if n is None:
-                if not self._slot_available() and not self._free_a_slot():
+            if n is None and not self._slot_available():
+                # At the cap: an oversized empty node beats waiting, then try freeing a slot.
+                n = self._find_node(j, allow_oversized=True)
+                if n is None and not self._free_a_slot():
                     blocked.append(j)
                     continue
+            if n is None:
                 n = self._launch_for(j, backlog[k])
             if n is not None:
                 self._place(j, n)
@@ -408,7 +420,7 @@ class Broker:
             self._drain_for_fairness(blocked)
 
     def _alive(self) -> list[Node]:
-        return [n for n in self.nodes.values() if n.state in ALIVE]
+        return [self.nodes[i] for i in sorted(self._live)]
 
     def _slot_available(self) -> bool:
         return len(self._alive()) < self.cfg.max_nodes
@@ -450,6 +462,7 @@ class Broker:
                         price_per_hour=prov.hourly_price(t, spot), state=LAUNCHING, launched_at=now,
                         launched_for_team=j.team, accounted_until=now)
             self.nodes[node_id] = node
+            self._live.add(node_id)
             self._dirty_nodes.add(node_id)
             return node
         return None  # no capacity right now; the job stays queued and we retry after back-off
@@ -519,6 +532,7 @@ class Broker:
             self._ledger(n.id, n.owner_team or n.launched_for_team, "min_bill", at, at, 0.0,
                          short * n.price_per_hour / 3600)
         n.state, n.ended_at, n.idle_since = state, at, None
+        self._live.discard(n.id)
         self._dirty_nodes.add(n.id)
 
     def _sync_provider(self) -> None:

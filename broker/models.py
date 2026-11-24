@@ -38,6 +38,10 @@ class BrokerConfig:
     # Back off a node type after CapacityUnavailable: doubles from base to max.
     backoff_base_s: float = 60.0
     backoff_max_s: float = 15 * 60.0
+    # Do not put a job alone on an empty node so large that the GPUs it leaves idle,
+    # over the job's estimate, exceed this many GPU-hours. Launch a right-sized node
+    # instead. Ignored at the node cap, where waiting would be worse.
+    max_reuse_waste_gpu_hours: float = 2.0
     # Optional guard: fail a job that has run longer than factor x its estimate.
     max_runtime_factor: Optional[float] = None
 
