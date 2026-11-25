@@ -27,7 +27,7 @@ CREATE TABLE IF NOT EXISTS ledger (
     start REAL NOT NULL, "end" REAL NOT NULL,
     gpu_seconds REAL NOT NULL, cost REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS idempotency (key TEXT PRIMARY KEY, job_id TEXT NOT NULL, request_hash TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS idempotency (key TEXT PRIMARY KEY, job_id TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 
@@ -51,15 +51,15 @@ class Store:
             'SELECT node_id, team, kind, start, "end", gpu_seconds, cost FROM ledger ORDER BY seq')
         return [LedgerEntry(*r) for r in rows]
 
-    def load_idempotency(self) -> dict[str, tuple[str, str]]:
-        return {k: (j, h) for k, j, h in self.db.execute("SELECT key, job_id, request_hash FROM idempotency")}
+    def load_idempotency(self) -> dict[str, str]:
+        return dict(self.db.execute("SELECT key, job_id FROM idempotency"))
 
     def load_kv(self) -> dict[str, object]:
         return {k: json.loads(v) for k, v in self.db.execute("SELECT k, v FROM kv")}
 
     # -------------------------------------------------------------------- writing
     def commit(self, jobs: Iterable[Job], nodes: Iterable[Node], ledger: Iterable[LedgerEntry],
-               idempotency: dict[str, tuple[str, str]], kv: dict[str, object]) -> None:
+               idempotency: dict[str, str], kv: dict[str, object]) -> None:
         with self.db:  # one transaction
             self.db.executemany("INSERT OR REPLACE INTO jobs VALUES (?, ?)",
                                 [(j.id, json.dumps(asdict(j))) for j in jobs])
@@ -69,8 +69,7 @@ class Store:
                 'INSERT INTO ledger (node_id, team, kind, start, "end", gpu_seconds, cost) '
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
                 [(e.node_id, e.team, e.kind, e.start, e.end, e.gpu_seconds, e.cost) for e in ledger])
-            self.db.executemany("INSERT OR REPLACE INTO idempotency VALUES (?, ?, ?)",
-                                [(k, j, h) for k, (j, h) in idempotency.items()])
+            self.db.executemany("INSERT OR REPLACE INTO idempotency VALUES (?, ?)", list(idempotency.items()))
             self.db.executemany("INSERT OR REPLACE INTO kv VALUES (?, ?)",
                                 [(k, json.dumps(v)) for k, v in kv.items()])
 

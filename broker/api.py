@@ -1,16 +1,10 @@
 """HTTP API for the Job Broker.
 
-Run:   python -m broker.api                      (http://127.0.0.1:8000, docs at /docs)
-Env:   BROKER_DB=broker.db  PROVIDER_DB=provider.db  PROVIDER_SEED=1
-       SIM_START=2025-03-03T00:00:00Z  IDLE_REAP_MINUTES=10  POLICY=fair
+Run:  python -m broker.api        (http://127.0.0.1:8000, interactive docs at /docs)
+Env:  BROKER_DB=broker.db  PROVIDER_DB=provider.db  SIM_START=2025-03-03T00:00:00Z
 
-The clock is simulated and only moves when you call POST /sim/advance. All times
-in requests and responses are ISO-8601 UTC.
-
-One process, one lock: every call that touches the broker is serialised. That
-is plenty for one team's job submissions, keeps the state machine simple, and
-the SQLite store makes it restart-safe. Running several replicas would need a
-real database and leader election for the scheduler loop (see DESIGN.md).
+The clock is simulated and only moves on POST /sim/advance. Times are ISO-8601 UTC.
+One process and one lock: every call touching the broker is serialised.
 """
 
 from __future__ import annotations
@@ -21,7 +15,7 @@ from dataclasses import asdict
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
-from fastapi import FastAPI, Header, HTTPException, Query, Response
+from fastapi import FastAPI, Header, HTTPException, Response
 from pydantic import BaseModel, Field
 
 from retrieval.index import FailureIndex
@@ -53,25 +47,21 @@ class SubmitJob(BaseModel):
     gpus: Literal[1, 2, 4, 8]
     estimated_minutes: float = Field(gt=0, examples=[30])
     priority: Literal["low", "normal", "high"] = "normal"
-    idempotency_key: Optional[str] = Field(None, max_length=128,
-                                           description="Same key (per team) twice returns the first job.")
     sim_runtime_minutes: Optional[float] = Field(
         None, gt=0, description="Simulation only: the job ends by itself after this long. "
-                                "Omit it and report the end with POST /jobs/{id}/complete.")
+                                "Otherwise report its end with POST /jobs/{id}/complete.")
 
 
 class CompleteJob(BaseModel):
     outcome: Literal["succeeded", "failed"]
-    log: Optional[str] = Field(None, description="If the job failed, its log; the response then "
-                                                 "includes similar past failures.")
 
 
 class Advance(BaseModel):
-    minutes: float = Field(gt=0, le=60 * 24 * 30)
+    minutes: float = Field(gt=0)
 
 
 class SearchFailures(BaseModel):
-    text: str = Field(min_length=1, max_length=200_000, description="A failed job's log or a question.")
+    text: str = Field(min_length=1, description="A failed job's log or a free-text question.")
     k: int = Field(5, ge=1, le=20)
 
 
@@ -80,21 +70,18 @@ def job_view(j: Job) -> dict:
     for f in ("submitted_at", "started_at", "last_started_at", "ended_at"):
         d[f] = iso(d[f])
     d["wait_minutes"] = None if j.wait_s is None else round(j.wait_s / 60, 2)
-    d["reserved_on_booting_node"] = j.state == "queued" and j.node_id is not None
-    d.pop("sim_outcome")
+    del d["sim_outcome"]
     return d
 
 
 def create_app(broker: Broker, index: FailureIndex) -> FastAPI:
-    app = FastAPI(title="Northwind Job Broker", version="1.0",
-                  description="Places GPU jobs on cloud nodes, controls cost, reports cost per team, "
-                              "and searches past failures. Simulated clock: see /sim.")
+    app = FastAPI(title="Northwind Job Broker")
     lock = threading.Lock()
 
-    def guarded(fn, *a, **kw):
+    def call(fn, *args):
         with lock:
             try:
-                return fn(*a, **kw)
+                return fn(*args)
             except NotFound as e:
                 raise HTTPException(404, str(e)) from None
             except Conflict as e:
@@ -102,106 +89,73 @@ def create_app(broker: Broker, index: FailureIndex) -> FastAPI:
             except ValidationError as e:
                 raise HTTPException(422, str(e)) from None
 
-    @app.post("/jobs", status_code=201, tags=["jobs"],
-              summary="Submit a job (201 created, 200 if the idempotency key was seen before)")
-    def submit(body: SubmitJob, response: Response,
-               idempotency_key: Optional[str] = Header(None, alias="Idempotency-Key")):
-        key = idempotency_key or body.idempotency_key
-        runtime = None if body.sim_runtime_minutes is None else body.sim_runtime_minutes * 60
-        job, created = guarded(broker.submit, body.team, body.gpus, body.estimated_minutes, body.priority,
-                               key, runtime)
+    @app.post("/jobs", status_code=201, summary="Submit a job (200 if the Idempotency-Key was seen before)")
+    def submit(body: SubmitJob, response: Response, idempotency_key: Optional[str] = Header(None)):
+        runtime = body.sim_runtime_minutes * 60 if body.sim_runtime_minutes else None
+        job, created = call(broker.submit, body.team, body.gpus, body.estimated_minutes, body.priority,
+                            idempotency_key, runtime)
         if not created:
             response.status_code = 200
         return job_view(job)
 
-    @app.get("/jobs/{job_id}", tags=["jobs"])
+    @app.get("/jobs/{job_id}")
     def get_job(job_id: str):
-        return job_view(guarded(broker.get_job, job_id))
+        return job_view(call(broker.get_job, job_id))
 
-    @app.post("/jobs/{job_id}/cancel", tags=["jobs"], summary="Cancel a queued or running job")
+    @app.post("/jobs/{job_id}/cancel", summary="Cancel a queued or running job")
     def cancel(job_id: str):
-        return job_view(guarded(broker.cancel, job_id))
+        return job_view(call(broker.cancel, job_id))
 
-    @app.post("/jobs/{job_id}/complete", tags=["jobs"], summary="Report that a running job finished")
+    @app.post("/jobs/{job_id}/complete", summary="Report that a running job finished")
     def complete(job_id: str, body: CompleteJob):
-        out = {"job": job_view(guarded(broker.complete, job_id, body.outcome))}
-        if body.outcome == "failed" and body.log:
-            out["similar_failures"] = index.search(body.log, k=5)
-        return out
+        return job_view(call(broker.complete, job_id, body.outcome))
 
-    @app.get("/jobs", tags=["jobs"], summary="List jobs, optionally by state and team")
-    def list_jobs(state: Optional[str] = None, team: Optional[str] = None, limit: int = Query(100, le=1000)):
-        with lock:
-            js = [j for j in broker.jobs.values()
-                  if (state is None or j.state == state) and (team is None or j.team == team)]
-        return [job_view(j) for j in sorted(js, key=lambda j: j.submitted_at, reverse=True)[:limit]]
-
-    @app.get("/queue", tags=["jobs"], summary="Queued jobs in the order the scheduler will consider them")
+    @app.get("/queue", summary="Queued jobs in the order the scheduler considers them")
     def queue():
-        with lock:
-            return [job_view(j) for j in broker.queue()]
+        return [job_view(j) for j in call(broker.queue)]
 
-    @app.get("/nodes", tags=["nodes"], summary="Live nodes with free GPUs and jobs")
+    @app.get("/nodes", summary="Live nodes with free GPUs and their jobs")
     def nodes():
         with lock:
-            out = []
-            for n in broker.active_nodes():
-                v = broker.node_view(n)
-                for f in ("launched_at", "ready_at", "ended_at", "idle_since", "accounted_until"):
-                    v[f] = iso(v[f])
-                out.append(v)
-            return out
+            views = [broker.node_view(n) for n in broker.active_nodes()]
+        for v in views:
+            for f in ("launched_at", "ready_at", "ended_at", "idle_since", "accounted_until"):
+                v[f] = iso(v[f])
+        return views
 
-    @app.get("/reports/cost", tags=["reports"], summary="GPU-hours and cost per team for a window")
-    def cost(start: Optional[str] = Query(None, description="ISO-8601; default: beginning"),
-             end: Optional[str] = Query(None, description="ISO-8601; default: now")):
+    @app.get("/reports/cost", summary="GPU-hours and cost per team for a time window")
+    def cost(start: Optional[str] = None, end: Optional[str] = None):
         s, e = parse_iso(start), parse_iso(end)
         if s is not None and e is not None and e < s:
             raise HTTPException(422, "end is before start")
-        with lock:
-            rep = report_for(broker, s, e)
-        rep["window"] = {"start": iso(rep["window"]["start"]), "end": iso(rep["window"]["end"])}
+        rep = call(report_for, broker, s, e)
+        rep["window"] = {k: iso(v) for k, v in rep["window"].items()}
         return rep
 
-    @app.get("/stats", tags=["reports"], summary="Operational counters (launches, capacity errors, ...)")
-    def stats():
-        with lock:
-            return asdict(broker.stats) | {"live_nodes": len(broker.active_nodes()),
-                                           "queued": sum(j.state == "queued" for j in broker.jobs.values())}
-
-    @app.post("/failures/search", tags=["failures"],
-              summary="Most similar past failures and their resolutions, for a log or a question")
+    @app.post("/failures/search", summary="Similar past failures and their resolutions")
     def search(body: SearchFailures):
         return index.search(body.text, k=body.k)
 
-    @app.get("/sim/clock", tags=["sim"])
+    @app.post("/sim/advance", summary="Move simulated time forward; the scheduler runs on the way")
+    def advance(body: Advance):
+        call(broker.advance, body.minutes * 60)
+        return {"now": iso(broker.clock.now())}
+
+    @app.get("/sim/clock")
     def clock():
         return {"now": iso(broker.clock.now())}
-
-    @app.post("/sim/advance", tags=["sim"], summary="Move simulated time forward and run the scheduler")
-    def advance(body: Advance):
-        guarded(broker.advance, body.minutes * 60)
-        return {"now": iso(broker.clock.now())}
-
-    @app.get("/healthz", tags=["sim"])
-    def health():
-        return {"ok": True}
 
     return app
 
 
 def build_from_env() -> FastAPI:
-    start = parse_iso(os.environ.get("SIM_START", "2025-03-03T00:00:00Z"))
-    clock = SimClock(start)
-    provider = FakeProvider(clock, os.environ.get("PROVIDER_DB", "provider.db"),
-                            seed=int(os.environ.get("PROVIDER_SEED", "1")))
-    cfg = BrokerConfig(idle_reap_minutes=float(os.environ.get("IDLE_REAP_MINUTES", "10")),
-                       policy=os.environ.get("POLICY", "fair"))
-    broker = Broker(cfg, Store(os.environ.get("BROKER_DB", "broker.db")), provider, clock)
+    clock = SimClock(parse_iso(os.environ.get("SIM_START", "2025-03-03T00:00:00Z")))
+    provider = FakeProvider(clock, os.environ.get("PROVIDER_DB", "provider.db"))
+    broker = Broker(BrokerConfig(), Store(os.environ.get("BROKER_DB", "broker.db")), provider, clock)
     return create_app(broker, FailureIndex.from_jsonl())
 
 
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(build_from_env(), host=os.environ.get("HOST", "127.0.0.1"), port=int(os.environ.get("PORT", "8000")))
+    uvicorn.run(build_from_env(), host="127.0.0.1", port=int(os.environ.get("PORT", "8000")))
