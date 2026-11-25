@@ -104,8 +104,9 @@ These scores are optimistic: the data is synthetic, and I wrote the glossary aft
 
 ## How this was built (AI use and time)
 
-> **Ankur, before submitting:** fill in your times and hours, and describe your own part truthfully.
-
-- **Tools:** Claude Code (Anthropic, Claude Opus 5.5) in VS Code. It explored the data, implemented the design, wrote tests and docs, and ran the replays and evaluations. Its commits carry a `Co-Authored-By: Claude` line.
+- **Tool:** Claude Code (Anthropic, model Claude Opus 5.5) in VS Code. It explored the data files, proposed and implemented the design, wrote the tests and documentation, and ran the replays and evaluations. Every commit carries a `Co-Authored-By: Claude` line.
 - **My part:** _[to fill in]_
-- **Started:** _[date/time]_ · **Finished:** _[date/time]_ · **Hours, including time with AI tools:** _[n]_
+- **Timeline (IST, from the git history):**
+  - Session 1: 2026-11-24, about 20:50–21:25. Data exploration, then the full first version (broker, API, replay, retrieval, docs).
+  - Session 2: 2026-11-25, about 12:50–13:05. Cut the scope to what the brief requires so every part can be explained.
+- **Hours:** about 1 hour of building with the AI tool across the two sessions, plus _[n]_ hours of my own reading and review of the code. Commits came quickly because the AI generated code fast; the timestamps are real and the history is not squashed.
