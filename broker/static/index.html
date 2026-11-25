@@ -1,0 +1,163 @@
+<!doctype html>
+<!-- Small dashboard for the Job Broker. Plain HTML + JS; it only calls the public API. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Job Broker</title>
+<style>
+  :root { --bg:#f6f7f9; --card:#fff; --text:#1d2430; --muted:#667085; --line:#e3e6eb; --accent:#2f6fde; --bad:#c2410c; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#14171c; --card:#1d2129; --text:#e6e8eb; --muted:#9aa3af; --line:#2c323c; --accent:#6f9cf0; --bad:#f08a5d; }
+  }
+  * { box-sizing: border-box; }
+  body { margin:0; font:14px/1.45 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  header { display:flex; flex-wrap:wrap; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); background:var(--card); }
+  header h1 { font-size:17px; margin:0 12px 0 0; }
+  main { display:grid; grid-template-columns:repeat(auto-fit, minmax(420px, 1fr)); gap:16px; padding:16px 20px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:14px 16px; overflow-x:auto; }
+  h2 { font-size:14px; margin:0 0 10px; }
+  table { width:100%; border-collapse:collapse; }
+  th, td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  th { color:var(--muted); font-weight:500; }
+  td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
+  input, select, button { font:inherit; padding:5px 8px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--text); }
+  button { cursor:pointer; background:var(--accent); color:#fff; border-color:var(--accent); }
+  button.link { background:none; color:var(--accent); border:none; padding:0 4px; }
+  form { display:flex; flex-wrap:wrap; gap:8px; align-items:end; }
+  label { display:flex; flex-direction:column; font-size:12px; color:var(--muted); gap:2px; }
+  .muted { color:var(--muted); }
+  .clock { font-variant-numeric:tabular-nums; font-weight:600; }
+  .err { color:var(--bad); }
+  .result { border-top:1px solid var(--line); padding:8px 0; }
+  .result:first-child { border-top:none; }
+  code { font-size:12px; }
+  @media (max-width:500px) { main { grid-template-columns:1fr; padding:12px; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Northwind Job Broker</h1>
+  <span class="muted">Simulated time:</span> <span class="clock" id="clock">…</span>
+  <button onclick="advance(10)">+10 min</button>
+  <button onclick="advance(60)">+1 hour</button>
+  <button onclick="advance(600)">+10 hours</button>
+  <span class="err" id="error"></span>
+  <a href="/docs" style="margin-left:auto;color:var(--accent)">API docs</a>
+</header>
+<main>
+  <section>
+    <h2>Submit a job</h2>
+    <form onsubmit="submitJob(event)">
+      <label>Team <input name="team" value="vision" required size="8"></label>
+      <label>GPUs <select name="gpus"><option>1</option><option>2</option><option>4</option><option>8</option></select></label>
+      <label>Estimate (min) <input name="estimated_minutes" type="number" value="30" min="1" style="width:80px"></label>
+      <label>Priority <select name="priority"><option>normal</option><option>low</option><option>high</option></select></label>
+      <label>Sim runtime (min) <input name="sim_runtime_minutes" type="number" value="30" min="1" style="width:80px"></label>
+      <label>Idempotency key <input name="key" placeholder="optional" size="10"></label>
+      <button>Submit</button>
+    </form>
+    <p class="muted" id="submitted"></p>
+  </section>
+
+  <section>
+    <h2>Nodes <span class="muted" id="nodecount"></span></h2>
+    <table><thead><tr><th>Node</th><th>Type</th><th>State</th><th>Team</th><th class="num">Free GPUs</th><th>Running jobs</th></tr></thead>
+      <tbody id="nodes"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Queue</h2>
+    <table><thead><tr><th>Job</th><th>Team</th><th class="num">GPUs</th><th>Priority</th><th>Waiting for</th><th></th></tr></thead>
+      <tbody id="queue"></tbody></table>
+  </section>
+
+  <section>
+    <h2>Cost per team <span class="muted" id="total"></span></h2>
+    <table><thead><tr><th>Team</th><th class="num">GPU-hours</th><th class="num">Used</th><th class="num">Idle</th><th class="num">Overhead</th><th class="num">Total</th></tr></thead>
+      <tbody id="cost"></tbody></table>
+  </section>
+
+  <section style="grid-column:1/-1">
+    <h2>Search past failures</h2>
+    <form onsubmit="search(event)">
+      <input name="text" style="flex:1;min-width:240px" placeholder="Paste a log or ask, e.g. container killed with exit code 137">
+      <button>Search</button>
+    </form>
+    <div id="results"></div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const time = t => t ? t.replace("T", " ").slice(0, 16) : "";
+
+async function api(path, body) {
+  const opt = body === undefined ? {} : {method: "POST", headers: {"content-type": "application/json"}, body: JSON.stringify(body)};
+  const r = await fetch(path, opt);
+  const data = await r.json();
+  if (!r.ok) throw new Error(typeof data.detail === "string" ? data.detail : JSON.stringify(data.detail));
+  return data;
+}
+
+async function act(fn) {
+  $("error").textContent = "";
+  try { await fn(); await refresh(); } catch (e) { $("error").textContent = e.message; }
+}
+
+async function refresh() {
+  const [clock, nodes, queue, cost] = await Promise.all([api("/sim/clock"), api("/nodes"), api("/queue"), api("/reports/cost")]);
+  $("clock").textContent = time(clock.now) + " UTC";
+  $("nodecount").textContent = `(${nodes.length} of 10)`;
+  $("nodes").innerHTML = nodes.map(n => `<tr><td>${n.id}</td><td>${n.node_type}</td><td>${n.state}</td>
+      <td>${esc(n.owner_team || n.launched_for_team)}</td><td class="num">${n.free_gpus}/${n.gpus}</td>
+      <td>${n.running_jobs.map(j => `${j} <button class="link" onclick="finish('${j}','succeeded')">done</button><button class="link" onclick="finish('${j}','failed')">fail</button><button class="link" onclick="cancel('${j}')">cancel</button>`).join("<br>") || '<span class="muted">idle</span>'}</td></tr>`).join("")
+    || '<tr><td colspan="6" class="muted">No live nodes</td></tr>';
+  $("queue").innerHTML = queue.map(j => `<tr><td>${j.id}</td><td>${esc(j.team)}</td><td class="num">${j.gpus}</td><td>${j.priority}</td>
+      <td>${j.node_id ? "node " + j.node_id + " to boot" : "a free node"}</td>
+      <td><button class="link" onclick="cancel('${j.id}')">cancel</button></td></tr>`).join("")
+    || '<tr><td colspan="6" class="muted">Queue is empty</td></tr>';
+  $("total").textContent = `(total ${cost.total_cost.toFixed(2)}, idle share ${(cost.idle_share * 100).toFixed(0)}%)`;
+  $("cost").innerHTML = cost.teams.map(t => `<tr><td>${esc(t.team)}</td><td class="num">${t.gpu_hours.toFixed(2)}</td>
+      <td class="num">${t.used_cost.toFixed(2)}</td><td class="num">${t.idle_cost.toFixed(2)}</td>
+      <td class="num">${t.overhead_cost.toFixed(2)}</td><td class="num">${t.total_cost.toFixed(2)}</td></tr>`).join("")
+    || '<tr><td colspan="6" class="muted">No cost yet</td></tr>';
+}
+
+function advance(minutes) { act(() => api("/sim/advance", {minutes})); }
+function cancel(id) { act(() => api(`/jobs/${id}/cancel`, {})); }
+function finish(id, outcome) { act(() => api(`/jobs/${id}/complete`, {outcome})); }
+
+function submitJob(e) {
+  e.preventDefault();
+  const f = new FormData(e.target);
+  const body = {team: f.get("team"), gpus: +f.get("gpus"), estimated_minutes: +f.get("estimated_minutes"), priority: f.get("priority")};
+  if (f.get("sim_runtime_minutes")) body.sim_runtime_minutes = +f.get("sim_runtime_minutes");
+  act(async () => {
+    const r = await fetch("/jobs", {method: "POST", headers: {"content-type": "application/json",
+                          ...(f.get("key") ? {"Idempotency-Key": f.get("key")} : {})}, body: JSON.stringify(body)});
+    const job = await r.json();
+    if (!r.ok) throw new Error(JSON.stringify(job.detail));
+    $("submitted").textContent = r.status === 200 ? `Same idempotency key: returned existing job ${job.id}` : `Created ${job.id}`;
+  });
+}
+
+function search(e) {
+  e.preventDefault();
+  const text = new FormData(e.target).get("text");
+  if (!text) return;
+  act(async () => {
+    const r = await api("/failures/search", {text, k: 5});
+    $("results").innerHTML = r.abstained ? `<p class="muted">${esc(r.reason)}</p>` : r.results.map(x => `<div class="result">
+        <b>${x.id}</b> <span class="muted">(${esc(x.team)}, score ${x.score})</span><br>
+        <code>${esc(x.evidence[0])}</code><br>
+        ${x.resolution ? "Fix: " + esc(x.resolution) : `<span class="err">${esc(x.note)}</span>${x.suggested_resolution ? " Suggested: " + esc(x.suggested_resolution) : ""}`}
+        ${x.resolution_status === "conflicting" ? `<br><span class="err">${esc(x.note)}</span>` : ""}</div>`).join("");
+  });
+}
+
+refresh();
+</script>
+</body>
+</html>

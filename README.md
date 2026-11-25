@@ -16,7 +16,7 @@ pip install -r requirements.txt
 pytest                          # 50 tests, ~4 s
 python -m broker.replay         # trace replay, fair vs FIFO, 5 seeds, ~8 s
 python -m retrieval.evaluate    # P@3 / P@5 for the failure search, ~2 s
-python -m broker.api            # HTTP API on http://127.0.0.1:8000 (docs at /docs)
+python -m broker.api            # dashboard on http://127.0.0.1:8000, API docs at /docs
 ```
 
 The API keeps state in `broker.db` and `provider.db`. Stop and restart it and it continues where it was; delete both files for a clean start.

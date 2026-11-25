@@ -13,9 +13,11 @@ import os
 import threading
 from dataclasses import asdict
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Literal, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
 from retrieval.index import FailureIndex
@@ -144,6 +146,10 @@ def create_app(broker: Broker, index: FailureIndex) -> FastAPI:
     @app.get("/sim/clock")
     def clock():
         return {"now": iso(broker.clock.now())}
+
+    @app.get("/", include_in_schema=False)
+    def dashboard():
+        return FileResponse(Path(__file__).parent / "static" / "index.html")
 
     return app
 
