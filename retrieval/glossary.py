@@ -7,16 +7,20 @@ documents and queries are tagged with concept tokens before BM25.
 Each concept is a list of triggers. A trigger is a tuple of stemmed tokens that
 must ALL appear in the text, in any order. A single-token tuple is a keyword.
 
-How it was built, and the overfitting risk
-------------------------------------------
-I wrote the concepts from the failure categories visible in the logs. For each
-one I listed the technical terms in the logs and the everyday phrasings an
-engineer would plausibly use, including many that are NOT in the 24 labelled
-questions (e.g. "preempted", "evicted", "quota", "sigkill", "exploding"). I did
-read the labelled questions, so some triggers inevitably mirror them. That is
-why evaluate.py also reports (a) leave-one-out retrieval using each log as the
-query, which does not depend on the question wording, and (b) a separate probe
-set of paraphrases I wrote after freezing the glossary.
+Where the triggers come from (provenance rule)
+---------------------------------------------
+A trigger may come only from (a) the failure logs and their recorded
+resolutions, or (b) general domain knowledge: synonyms an engineer would use,
+such as "preempted", "evicted", "quota", "sigkill", "exploding". It must never
+come from the labelled questions in data/01c_retrieval_queries.jsonl, which are
+the held-out test set.
+
+The first version broke this rule. It contained 8 triggers whose words appear
+in the labelled questions but in no log or resolution: "download image",
+"cannot read", "infinite", "blew up", "blow up", "all reduce", "hangs" and
+"node vanished". They were removed. As a result, Q21 ("training blew up,
+gradients infinite") now gets no answer, and the reported score is the honest
+held-out one (P@5 0.944 instead of 1.0).
 
 "Timed out" is deliberately not a concept. It is a symptom of several causes
 (NCCL collectives, slow provider APIs), and tagging it made an unrelated
@@ -37,24 +41,20 @@ CONCEPTS: dict[str, list[tuple[str, ...]]] = {
     ],
     "registry_auth": [
         ("image", "pull"), ("pull", "access"), ("pull", "secret"), ("registry",), ("docker",),
-        ("imagepullbackoff",), ("container", "image"), ("download", "image"), ("fetch", "image"),
-        ("repository", "exist"),
+        ("imagepullbackoff",), ("container", "image"), ("fetch", "image"), ("repository", "exist"),
     ],
     "data_access": [
         ("permissionerror",), ("filenotfounderror",), ("permission",), ("no", "such", "file"),
         ("dataset",), ("training", "data"), ("mount",), ("parquet",), ("shard", "missing"),
-        ("file", "missing"), ("data", "missing"), ("cannot", "read"), ("errno", "13"),
-        ("errno", "2"), ("labels", "csv"),
+        ("file", "missing"), ("data", "missing"), ("errno", "13"), ("errno", "2"), ("labels", "csv"),
     ],
     "divergence": [
-        ("nan",), ("inf",), ("infinite",), ("diverged",), ("blew", "up"), ("blow", "up"),
-        ("exploding",), ("loss", "increased"), ("loss", "spike"), ("gradient", "norm"),
-        ("unstable",), ("value", "too", "large"),
+        ("nan",), ("inf",), ("diverged",), ("exploding",), ("loss", "increased"), ("loss", "spike"),
+        ("gradient", "norm"), ("unstable",), ("value", "too", "large"),
     ],
     "multi_gpu_comm": [
-        ("nccl",), ("allreduce",), ("all", "reduce"), ("collective",), ("communicator",),
-        ("rank",), ("multi", "gpu"), ("interconnect",), ("distributed",), ("watchdog",),
-        ("hangs",), ("hung",), ("stuck",),
+        ("nccl",), ("allreduce",), ("collective",), ("communicator",), ("rank",), ("multi", "gpu"),
+        ("interconnect",), ("distributed",), ("watchdog",), ("hung",), ("stuck",),
     ],
     "disk_full": [
         ("no", "space"), ("space", "left"), ("disk",), ("enospc",), ("quota",),
@@ -64,8 +64,7 @@ CONCEPTS: dict[str, list[tuple[str, ...]]] = {
     "node_reclaimed": [
         ("interruption",), ("interruptible",), ("termination", "notice"), ("reclaim",),
         ("preempted",), ("spot",), ("evicted",), ("taken", "back"), ("node", "lost"),
-        ("node", "vanished"), ("node", "disappeared"), ("heartbeat", "missed"),
-        ("node", "terminated"),
+        ("node", "disappeared"), ("heartbeat", "missed"), ("node", "terminated"),
     ],
     "token_auth": [
         ("token",), ("jwt",), ("bearer",), ("autherror",), ("api", "scope"), ("403",),

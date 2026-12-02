@@ -60,6 +60,7 @@ See the docstring in `retrieval/index.py`. Key choices:
 - **Abstain** instead of guessing when a question has no failure signal.
 - **Untrusted log content:** credentials found in 4 logs are redacted and never returned.
 - **Missing fixes** (F910-F912) are labelled "no fix recorded" with a *suggested* fix; **contradictory fixes** for identical logs (F900/F901) are both shown and flagged.
+- **Evaluation protocol:** tune only on leave-one-out over the logs. The labelled questions (`01c`) are a held-out test set. Glossary entries may come only from the logs, their resolutions, or general domain knowledge. 8 entries that had been copied from the labelled questions were removed, which gives the honest score: P@5 0.944, with Q21 missed.
 
 ## 9. Assumptions
 - Times without an offset are UTC; trace offsets are converted.

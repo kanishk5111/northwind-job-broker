@@ -2,6 +2,10 @@
 
     python -m retrieval.evaluate            # prints a summary, writes reports/retrieval_eval.md
 
+Protocol: data/01c_retrieval_queries.jsonl is the held-out TEST set. Nothing
+(glossary, weights, thresholds) may be tuned against it. Tuning uses only the
+leave-one-out check over the logs below.
+
 Metrics
 * P@3 and P@5 on the labelled questions that have relevant logs, as defined in
   the brief: the share of the top k whose id is in expected_ids, averaged.
