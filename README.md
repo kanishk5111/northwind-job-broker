@@ -16,6 +16,7 @@ pip install -r requirements.txt
 pytest                          # 50 tests, ~4 s
 python -m broker.replay         # trace replay, fair vs FIFO, 5 seeds, ~8 s
 python -m retrieval.evaluate    # P@3 / P@5 for the failure search, ~2 s
+python -m retrieval.langsmith_eval   # optional: same scores as a LangSmith experiment (needs LANGSMITH_API_KEY)
 python -m broker.api            # dashboard on http://127.0.0.1:8000, API docs at /docs
 ```
 
@@ -81,7 +82,7 @@ tests/               one test section per requirement
 
 **How it was evaluated.** The labelled questions are a test set: nothing is tuned against them. Only the leave-one-out check over the logs is used for tuning. My first version broke this rule: 8 glossary entries (e.g. "blew up", "infinite", "hangs") were copied from the labelled questions and appear in no log, which inflated the score to 1.00. I removed them.
 
-The one miss is Q21, "training blew up, gradients infinite": no word in it appears in the logs, so the system returns nothing rather than guessing. Embedding search would help with wording like this (see next steps). Even 0.94 is likely optimistic for truly new wording, because the data is synthetic with clean clusters.
+The one miss is Q21, "training blew up, gradients infinite": no word in it appears in the logs, so the system returns nothing rather than guessing. I tried hybrid search (keywords + embeddings, merged with Reciprocal Rank Fusion) to catch wording like this. It made results worse (01c P@5 0.889) and still missed Q21, so it was not adopted; see DESIGN.md §8. Even 0.94 is likely optimistic for truly new wording, because the data is synthetic with clean clusters.
 
 ## Data problems found and how they are handled
 
@@ -101,7 +102,7 @@ The one miss is Q21, "training blew up, gradients infinite": no word in it appea
 2. **Don't put a small long job alone on a big empty node:** launch a right-sized node instead.
 3. **Interruptible nodes** for low priority, once jobs can resume from a checkpoint.
 4. History-based fair share and per-team budgets, once Finance defines budgets.
-5. Retrieval: add embedding search for words the glossary lacks.
+5. Retrieval: try a larger embedding model, judged first on the each-log-as-query check (a small one made results worse), and collect real user questions to test on.
 
 ## How this was built (AI use and time)
 
