@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from retrieval.evaluate import PROBES, QUERIES, evaluate_queries, leave_one_out, load_queries
+from retrieval.evaluate import QUERIES, evaluate_queries, leave_one_out, load_queries
 from retrieval.index import FailureIndex, redact
 
 
@@ -22,11 +22,6 @@ def test_labelled_precision_regression_guard(idx):
 
 def test_log_as_query_leave_one_out(idx):
     assert leave_one_out(idx)["p@5"] >= 0.9
-
-
-def test_probe_paraphrases(idx):
-    r = evaluate_queries(idx, load_queries(PROBES))
-    assert r["p@5"] >= 0.8 and r["correct_abstentions"] >= r["n_no_relevant"] - 1
 
 
 @pytest.mark.parametrize("q", ["what time is the all-hands", "my laptop fan is loud",

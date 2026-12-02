@@ -78,7 +78,6 @@ tests/               one test section per requirement
 |---|---:|---:|---:|
 | 24 labelled questions (held-out test set) | 0.94 | 0.94 | 6/6 correctly empty |
 | each log used as the query (n=54) | 1.00 | 1.00 | – |
-| 18 extra paraphrases I wrote | 1.00 | 1.00 | 5/5 |
 
 **How it was evaluated.** The labelled questions are a test set: nothing is tuned against them. Only the leave-one-out check over the logs is used for tuning. My first version broke this rule: 8 glossary entries (e.g. "blew up", "infinite", "hangs") were copied from the labelled questions and appear in no log, which inflated the score to 1.00. I removed them.
 
